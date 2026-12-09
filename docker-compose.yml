@@ -1,0 +1,64 @@
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.18.2
+    ports:
+      # Bound to localhost: Qdrant has no auth and holds every transcript.
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    healthcheck:
+      # The image has bash but no curl/wget.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  ingestion:
+    build:
+      context: .
+      dockerfile: docker/ingestion.Dockerfile
+    env_file: .env
+    environment:
+      DATA_DIR: /app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    volumes:
+      - ./data:/app/data
+
+  query:
+    build:
+      context: .
+      dockerfile: docker/query.Dockerfile
+    env_file: .env
+    environment:
+      # Inside the container the servers listen on every interface; the
+      # ports below are what limits them to this machine.
+      MCP_HOST: 0.0.0.0
+      REST_HOST: 0.0.0.0
+    ports:
+      # Bound to localhost. To expose the REST API to ChatGPT, use a tunnel
+      # (e.g. cloudflared/ngrok to 127.0.0.1:8081) AND set REST_API_KEY.
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      qdrant:
+        condition: service_healthy
+    healthcheck:
+      # "Healthy" = the REST API answers. Whether Ollama and Qdrant are
+      # reachable is in the body of /api/health.
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/api/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  qdrant_storage:
